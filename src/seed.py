@@ -3,7 +3,7 @@ import logging
 import duckdb
 
 from src.dynamic_inserter import DynamicInserter
-from src.zip_manager import ZipManager
+from src.zip_manager import zip_factory
 
 DB = "sim"
 TABLE = "sim"
@@ -30,8 +30,11 @@ def process_year_range(
     inserter = DynamicInserter(conn, TABLE, CHUNK_SIZE, logger)
 
     for ano in range(start_year, end_year + 1):
-        with ZipManager(ano, logger) as zm:
-            inserter.insert(zm)
+        try:
+            with zip_factory(ano, logger) as zm:
+                inserter.insert(zm)
+        except Exception:
+            logger.exception("Erro ao processar o ano %d", ano)
 
 
 def main(
@@ -41,6 +44,7 @@ def main(
     logger = setup_logging()
     conn = duckdb.connect(f"{DB}.duckdb")
     process_year_range(conn, start_year, end_year, logger)
+
 
 __all__ = ["main"]
 

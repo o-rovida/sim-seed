@@ -1,3 +1,4 @@
+import csv
 import json
 import logging
 import os
@@ -19,17 +20,11 @@ class FilesNotAvailableError(RuntimeError):
 
 
 class ZipManager:
-    DOWNLOAD_URL = "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/SIM/json/Mortalidade_Geral_{ano}.json.zip"
-
-    def __init__(self, ano: int, logger: logging.Logger) -> None:
-        self.ano = ano
+    def __init__(self, download_url: str, logger: logging.Logger) -> None:
+        self.download_url = download_url
         self.logger = logger
         self._zip_path: Path | None = None
         self._tmpdir: tempfile.TemporaryDirectory | None = None
-
-    @property
-    def download_url(self) -> str:
-        return ZipManager.DOWNLOAD_URL.format(ano=self.ano)
 
     @property
     def _tmpdir_path(self) -> Path:
@@ -38,14 +33,15 @@ class ZipManager:
         return Path(self._tmpdir.name)
 
     def _download_file(self) -> None:
-        fd, path_str = tempfile.mkstemp(suffix=".zip")
+        suffix = ".zip" if self.download_url.endswith(".zip") else ".csv"
+        fd, path_str = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         self._zip_path = Path(path_str)
 
         request = requests.get(self.download_url, stream=True, timeout=(10, 300))
         request.raise_for_status()
 
-        self.logger.info("Baixando arquivo referente ao ano %s.", self.ano)
+        self.logger.info("Baixando arquivo referente ao ano %s.", self.download_url)
 
         with self._zip_path.open("wb") as f:
             for chunk in request.iter_content(chunk_size=8192):
@@ -64,22 +60,21 @@ class ZipManager:
         if self._tmpdir is None:
             raise FilesNotAvailableError
 
-        for path in self._tmpdir_path.rglob("*.json"):
+        for path in self._tmpdir_path.rglob("*.csv"):
             self.logger.info("Lendo arquivo %s.", path.name)
-            with path.open("r", encoding="utf-8") as file:
-                obj = json.load(file)
-
-                if isinstance(obj, dict):
-                    yield obj
-
-                elif isinstance(obj, list):
-                    for item in obj:
-                        if isinstance(item, dict):
-                            yield item
+            with path.open("r", encoding="latin-1") as file:
+                reader = csv.DictReader(file, delimiter=";", quotechar='"')
+                for row in reader:
+                    yield {k.strip(): v.strip() for k, v in row.items()}
 
     def __enter__(self) -> "ZipManager":
         self._download_file()
-        self._extract_files()
+        if self.download_url.endswith(".zip"):
+            self._extract_files()
+        elif self.download_url.endswith(".csv"):
+            self._tmpdir = tempfile.TemporaryDirectory()
+            dst = self._tmpdir_path / "file.csv"
+            self._zip_path.replace(dst)
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
@@ -91,6 +86,42 @@ class ZipManager:
             self._tmpdir.cleanup()
             self._tmpdir = None
 
-        self.logger.info("ZipManager do ano %s finalizado.", self.ano)
+        self.logger.info("ZipManager do ano %s finalizado.", self.download_url)
 
         return False
+
+
+def zip_factory(year: int, logger: logging.Logger) -> ZipManager:
+    DOWNLOAD_URL_79_20 = (
+        "https://diaad.s3.sa-east-1.amazonaws.com/sim/Mortalidade_Geral_{ano}.csv"
+    )
+    DOWNLOAD_URL_21 = (
+        "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/SIM/DO{ano}OPEN.csv"
+    )
+    DOWNLOAD_URL_22_23 = (
+        "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/SIM/DO{ano}OPEN.csv"
+    )
+    DOWNLOAD_URL_24_25 = "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/SIM/csv/DO{ano}OPEN_csv.zip"
+
+    if year <= 2020:
+        download_url = DOWNLOAD_URL_79_20.format(ano=year)
+    elif year == 2021:
+        download_url = DOWNLOAD_URL_21.format(ano=str(year)[:2])
+    elif year in (2022, 2023):
+        download_url = DOWNLOAD_URL_22_23.format(ano=str(year)[2:])
+    else:
+        download_url = DOWNLOAD_URL_24_25.format(ano=str(year)[2:])
+
+    return ZipManager(download_url, logger)
+
+
+if __name__ == "__main__":
+    from logging import basicConfig, getLogger, StreamHandler
+
+    basicConfig(level=logging.INFO)
+    logger = getLogger("ZipManager")
+    logger.addHandler(StreamHandler())
+
+    with ZipManager(2023, logger) as zm:
+        for obj in zm.get_objects():
+            print(obj)
